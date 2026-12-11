@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 420 140" role="img" aria-labelledby="title desc">
+  <title id="title">Ritmo</title>
+  <desc id="desc">Un plato en movimiento con un brote naranja, sobre un fondo melocotón.</desc>
+  <rect x="8" y="8" width="124" height="124" rx="36" fill="#F2B27C"/>
+  <path d="M70 31a39 39 0 1 1-27.8 11.7" fill="none" stroke="#FFF8F0" stroke-width="8" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="m39 32 17 10-14 4z" fill="#FFF8F0"/>
+  <circle cx="70" cy="72" r="23" fill="none" stroke="#245E54" stroke-width="6"/>
+  <circle cx="70" cy="73" r="12" fill="#F28B62"/>
+  <path d="M67 74c4-8 12-10 17-8-2 8-8 12-16 12-2 0-4-1-5-2 1-1 2-2 4-2z" fill="#245E54"/>
+  <text x="160" y="91" fill="#29231D" font-family="Avenir Next, Nunito, sans-serif" font-size="64" font-weight="700" letter-spacing="-2">Ritmo</text>
+</svg>

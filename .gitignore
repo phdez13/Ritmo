@@ -1,0 +1,13 @@
+.gradle/
+.local-build-tools/
+/build/
+/app/build/
+.DS_Store
+.idea/
+local.properties
+dist/*.apk
+*.jks
+*.keystore
+keystore.properties
+service-account*.json
+google-services.json

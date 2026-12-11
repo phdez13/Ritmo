@@ -1,0 +1,15 @@
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/workout_widget_root" android:layout_width="match_parent" android:layout_height="match_parent"
+    android:orientation="vertical" android:padding="10dp" android:background="#FFF4F8F5">
+    <FrameLayout android:layout_width="match_parent" android:layout_height="match_parent">
+        <ListView android:id="@+id/workout_widget_list" android:layout_width="match_parent" android:layout_height="match_parent"
+            android:divider="#00000000" android:dividerHeight="6dp" android:cacheColorHint="#00000000"
+            android:clipToPadding="false" android:paddingBottom="60dp" android:scrollbars="none" />
+        <TextView android:id="@+id/workout_widget_empty" android:layout_width="match_parent" android:layout_height="match_parent"
+            android:gravity="center" android:text="Sin sesiones planificadas. Pulsa + para añadir una." android:textColor="#526E69"
+            android:textSize="14sp" android:padding="12dp" android:visibility="gone" />
+        <ImageButton android:id="@+id/workout_widget_add" android:layout_width="48dp" android:layout_height="48dp" android:layout_gravity="bottom|start"
+            android:layout_marginStart="8dp" android:layout_marginBottom="8dp" android:src="@drawable/ic_add_24"
+            android:contentDescription="Añadir o importar entrenamiento" android:background="@drawable/widget_fab_background" android:tint="#FFFFFFFF" android:padding="12dp" android:elevation="6dp" />
+    </FrameLayout>
+</LinearLayout>
