@@ -20,8 +20,8 @@ android {
         applicationId = "com.ritmo.app"
         minSdk = 26
         targetSdk = 36
-        versionCode = 2
-        versionName = "1.1.0"
+        versionCode = 15
+        versionName = "1.9.5"
     }
 }
 
@@ -40,9 +40,24 @@ android {
             keyPassword = uploadKeyPassword
         }
     }
+    packaging {
+        resources {
+            // These Bouncy Castle post-quantum lookup tables are unrelated to PDF text
+            // extraction and account for several megabytes in the Android dependency.
+            excludes += setOf(
+                "org/bouncycastle/pqc/crypto/picnic/lowmc.properties",
+                "org/bouncycastle/pqc/crypto/sike/p434.properties",
+                "org/bouncycastle/pqc/crypto/sike/p503.properties",
+                "org/bouncycastle/pqc/crypto/sike/p610.properties",
+                "org/bouncycastle/pqc/crypto/sike/p751.properties"
+            )
+        }
+    }
     buildTypes {
         getByName("release") {
-            isMinifyEnabled = false
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
             if (hasPlayUploadKey) signingConfig = signingConfigs.getByName("playUpload")
         }
     }

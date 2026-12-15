@@ -10,8 +10,11 @@ import java.time.DayOfWeek
 import java.time.temporal.TemporalAdjusters
 import java.time.format.DateTimeFormatter
 
-data class Meal(val day: Int, val time: String, val name: String, val ingredients: String, val calories: String, val slot: String = "", val timeExplicit: Boolean = true, val link: String = "")
+data class Meal(val day: Int, val time: String, val name: String, val ingredients: String, val calories: String, val slot: String = "", val timeExplicit: Boolean = true, val link: String = "", val description: String = "")
 data class ScheduledMeal(val meal: Meal, val date: LocalDate)
+data class MealTimeFocus(val current: ScheduledMeal?, val next: ScheduledMeal?) {
+    val highlighted: ScheduledMeal? get() = current ?: next
+}
 
 object MenuData {
     val days = listOf("Lunes", "Martes", "Miércoles", "Jueves", "Viernes", "Sábado", "Domingo")
@@ -53,15 +56,31 @@ object MenuData {
 
     fun templateMarkdown(serving: String = "Mi ración") = """# Menú semanal
 Semana del: ${LocalDate.now().with(TemporalAdjusters.nextOrSame(DayOfWeek.MONDAY))}
-Ración: $serving
 
-<!-- En cada día añade una sección por comida con este formato:
+<!--
+INSTRUCCIONES PARA CREAR O PEDIR ESTE MENÚ A UNA IA
+Devuelve Markdown siguiendo exactamente la estructura de abajo. No uses tablas ni cambies
+los nombres de los campos. Conserva todas las cantidades, calorías y enlaces que te dé.
+No inventes datos que falten: deja el campo vacío u omite esa línea. Devuelve solo el menú.
+Usa una fecha de lunes en formato AAAA-MM-DD. Una comida por bloque; separa cada día
+con su encabezado ##. Las horas son opcionales (HH:mm); si faltan, se usarán los ajustes.
+
+## Lunes
 ### 08:00 | Desayuno
-- También puedes usar solo "### Desayuno" para aplicar la hora de Ajustes.
-- Plato: nombre del plato
-- Cantidades: alimento y cantidad por ración (g, ml, unidades)
-- Calorías: 400 kcal
-Repite para cada comida. Puedes omitir cantidades o calorías desconocidas. -->
+- Plato: Tostada integral con tomate y queso fresco
+- Descripción: Tostada crujiente con tomate rallado y queso fresco.
+- Cantidades: Pan integral 80 g; queso fresco 60 g; tomate 100 g
+- Calorías: 420 kcal
+- Enlace: https://ejemplo.com/receta
+
+## Martes
+### Comida
+- Plato: Lentejas con verduras
+- Descripción: Guiso casero de lentejas y verduras.
+- Cantidades: Lentejas 80 g en seco; zanahoria 50 g
+- Calorías: 530 kcal
+- Enlace: (opcional)
+-->
 
 ## Lunes
 ## Martes
@@ -80,14 +99,14 @@ Repite para cada comida. Puedes omitir cantidades o calorías desconocidas. -->
                 val o = array.getJSONObject(i)
                 val name = o.optString("name")
                 val time = o.optString("time", "14:00")
-                Meal(o.optInt("day", 1), time, name, o.optString("ingredients"), o.optString("calories"), o.optString("slot").ifBlank { MealMoments.infer(name, time) }, o.optBoolean("time_explicit", true), o.optString("link"))
+                Meal(o.optInt("day", 1), time, name, o.optString("ingredients"), o.optString("calories"), o.optString("slot").ifBlank { MealMoments.infer(name, time) }, o.optBoolean("time_explicit", true), o.optString("link"), o.optString("description"))
             }
         } catch (_: Exception) { mutableListOf() }
     }
 
     fun save(context: Context, meals: List<Meal>) {
         val array = JSONArray()
-        meals.forEach { m -> array.put(JSONObject().put("day", m.day).put("time", m.time).put("name", m.name).put("ingredients", m.ingredients).put("calories", m.calories).put("slot", m.slot.ifBlank { MealMoments.infer(m.name, m.time) }).put("time_explicit", m.timeExplicit).put("link", m.link)) }
+        meals.forEach { m -> array.put(JSONObject().put("day", m.day).put("time", m.time).put("name", m.name).put("ingredients", m.ingredients).put("calories", m.calories).put("slot", m.slot.ifBlank { MealMoments.infer(m.name, m.time) }).put("time_explicit", m.timeExplicit).put("link", m.link).put("description", m.description)) }
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString(KEY, array.toString()).apply()
         context.getSharedPreferences("menu_widget_browse", Context.MODE_PRIVATE).edit().clear().apply()
         MenuWidget.refresh(context)
@@ -134,7 +153,8 @@ Repite para cada comida. Puedes omitir cantidades o calorías desconocidas. -->
                 if (calories.isNotBlank() && calories.toIntOrNull() == null) {
                     throw IllegalArgumentException("Las calorías de «$name» deben ser un número entero, por ejemplo 520.")
                 }
-                result.add(Meal(day + 1, time, name, ingredients, calories, slot, time.isNotBlank(), item.optString("enlace", item.optString("url", item.optString("receta_url"))).trim()))
+                val description = item.optString("descripcion").trim()
+                result.add(Meal(day + 1, time, name, ingredients, calories, slot, time.isNotBlank(), item.optString("enlace", item.optString("url", item.optString("receta_url"))).trim(), description))
             }
         }
         if (result.isEmpty()) throw IllegalArgumentException("No se encontraron comidas para importar.")

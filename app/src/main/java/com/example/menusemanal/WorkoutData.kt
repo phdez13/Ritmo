@@ -12,7 +12,17 @@ import java.time.temporal.TemporalAdjusters
 /** A weekly workout template becomes active from its start date and repeats until replaced. */
 data class Workout(val day: Int, val category: String, val title: String, val exercises: String, val time: String = "", val duration: String = "", val intensity: String = "", val warmUp: String = "", val coolDown: String = "", val notes: String = "")
 data class ScheduledWorkout(val workout: Workout, val date: LocalDate)
+data class WorkoutTimeFocus(val current: ScheduledWorkout?, val next: ScheduledWorkout?) {
+    val highlighted: ScheduledWorkout? get() = current ?: next
+}
 private data class WorkoutVersion(val from: LocalDate, val workouts: List<Workout>)
+
+fun Workout.durationMinutes(): Long {
+    val value = duration.lowercase(java.util.Locale.ROOT)
+    val hours = Regex("(\\d+)\\s*h(?:oras?)?\\b").find(value)?.groupValues?.get(1)?.toLongOrNull() ?: 0L
+    val minutes = Regex("(\\d+)\\s*(?:min(?:utos?)?|m)\\b").find(value)?.groupValues?.get(1)?.toLongOrNull() ?: 0L
+    return if (hours > 0) hours * 60 + minutes else Regex("\\d+").find(value)?.value?.toLongOrNull() ?: 0L
+}
 
 object WorkoutData {
     private const val PREFS = "dated_training"
@@ -87,6 +97,23 @@ object WorkoutData {
             item.date.isAfter(now.toLocalDate()) || (item.date == now.toLocalDate() && (time == null || time.isAfter(now.toLocalTime())))
         }.takeIf { it >= 0 } ?: items.lastIndex.coerceAtLeast(0)
 
+    fun timeFocus(items: List<ScheduledWorkout>, now: ZonedDateTime = ZonedDateTime.now()): WorkoutTimeFocus {
+        fun time(item: ScheduledWorkout) = item.workout.time.takeIf(String::isNotBlank)?.let { runCatching { LocalTime.parse(it) }.getOrNull() }
+        val current = items.filter { item ->
+            if (item.date != now.toLocalDate()) return@filter false
+            val startTime = time(item) ?: return@filter false
+            val duration = item.workout.durationMinutes()
+            if (duration <= 0L) return@filter false
+            val start = item.date.atTime(startTime).atZone(now.zone)
+            !now.isBefore(start) && now.isBefore(start.plusMinutes(duration))
+        }.maxByOrNull { it.workout.time }
+        val next = items.filter { item ->
+            val startTime = time(item)
+            item.date.isAfter(now.toLocalDate()) || (item.date == now.toLocalDate() && (startTime == null || startTime.isAfter(now.toLocalTime())))
+        }.minWithOrNull(compareBy<ScheduledWorkout> { it.date }.thenBy { it.workout.time.ifBlank { "00:00" } })
+        return WorkoutTimeFocus(current, next)
+    }
+
     fun hasPlans(context: Context, from: LocalDate, through: LocalDate): Set<LocalDate> {
         ensureMigrated(context)
         val versions = readVersions(context)
@@ -113,6 +140,13 @@ object WorkoutData {
             val date = runCatching { LocalDate.parse(key) }.getOrNull() ?: return@mapNotNull null
             date.takeIf { decodeWorkouts(overrides.optJSONArray(key)).isNotEmpty() }
         }.maxOrNull()
+    }
+
+    fun earliestPlanDate(context: Context): LocalDate? {
+        ensureMigrated(context)
+        val versionDates = readVersions(context).map { it.from }
+        val overrideDates = readOverrides(context).keys().asSequence().mapNotNull { runCatching { LocalDate.parse(it) }.getOrNull() }.toList()
+        return (versionDates + overrideDates).minOrNull()
     }
 
     fun parseImport(raw: String): List<Workout> {
@@ -145,11 +179,31 @@ object WorkoutData {
     fun templateMarkdown() = """# Plan semanal de entrenamiento
 Semana del: ${LocalDate.now().with(TemporalAdjusters.nextOrSame(DayOfWeek.MONDAY))}
 
-<!-- Formato opcional con hora: ### 18:30 | Carrera | Rodaje suave
-Sin hora: ### Gimnasio | Fuerza de tren inferior
-Detalles opcionales: - Duración: 45 min; - Intensidad: RPE 6/10;
-- Calentamiento: 8 min movilidad; - Ejercicios: 3 x 8 sentadillas;
-- Vuelta a la calma: 5 min suave; - Objetivo: técnica -->
+<!--
+INSTRUCCIONES PARA CREAR O PEDIR ESTE PLAN A UNA IA
+Devuelve Markdown siguiendo estos encabezados y nombres de campo. No uses tablas.
+Conserva series, repeticiones, distancias, descansos y notas aportadas; no inventes
+información ausente. Devuelve solo el plan. Fecha: lunes en formato AAAA-MM-DD.
+Cada sesión va bajo su día. Hora opcional en formato HH:mm. Sin hora, deja el campo fuera.
+
+## Lunes
+### 18:30 | Gimnasio | Fuerza de tren inferior
+- Duración: 50 min
+- Intensidad: RPE 7/10
+- Calentamiento: 8 min de movilidad de cadera y tobillo
+- Ejercicios:
+  - Sentadilla: 3 x 8, descanso 90 s
+  - Peso muerto rumano: 3 x 10
+- Vuelta a la calma: 5 min suave
+- Objetivo: Técnica y fuerza
+- Notas: Detener si aparece dolor
+
+## Martes
+### Carrera | Rodaje suave
+- Duración: 35 min
+- Intensidad: Conversacional
+- Ejercicios: 5 km por terreno llano
+-->
 
 ## Lunes
 ## Martes

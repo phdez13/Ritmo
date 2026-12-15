@@ -15,6 +15,7 @@ object MarkdownImporter {
         var headingName = ""
         var name = ""
         var link = ""
+        var description = ""
         val ingredients = mutableListOf<String>()
         var inHtmlComment = false
 
@@ -26,10 +27,11 @@ object MarkdownImporter {
             val kcal = calories.findAll(joined).lastOrNull()?.groupValues?.getOrNull(1).orEmpty()
             val cleanIngredients = joined.lineSequence().filterNot { calories.containsMatchIn(it) }.joinToString("\n").trim()
             val slot = MealMoments.normalizedId(headingName).ifBlank { MealMoments.infer(storedName, time) }
-            result.add(Meal(day, time, storedName, cleanIngredients, kcal, slot, time.isNotBlank(), link))
+            result.add(Meal(day, time, storedName, cleanIngredients, kcal, slot, time.isNotBlank(), link, description.trim()))
             headingName = ""
             name = ""
             link = ""
+            description = ""
             ingredients.clear()
         }
 
@@ -69,6 +71,7 @@ object MarkdownImporter {
             val value = line.removePrefix("-").removePrefix("*").trim().replace("**", "")
             when {
                 value.startsWith("Plato:", true) -> name = value.substringAfter(':').trim()
+                value.startsWith("Descripción:", true) || value.startsWith("Descripcion:", true) -> description = value.substringAfter(':').trim()
                 value.startsWith("Cantidades:", true) -> ingredients.add(value.substringAfter(':').trim())
                 value.startsWith("Ingredientes:", true) -> ingredients.add(value.substringAfter(':').trim())
                 value.startsWith("Enlace:", true) || value.startsWith("Receta:", true) || value.startsWith("URL:", true) -> link = value.substringAfter(':').trim().removePrefix("[").substringBefore("](").trimEnd(')')
@@ -154,6 +157,7 @@ object MarkdownImporter {
                     "calentamiento", "warm up", "warm-up" -> warmUp = value
                     "vuelta a la calma", "enfriamiento", "cool down", "cool-down" -> coolDown = value
                     "objetivo", "notas", "notes" -> notes = value
+                    "ejercicios", "exercises" -> Unit
                     else -> if (exercise.isNotBlank()) exercises.add(exercise)
                 }
             }

@@ -3,6 +3,8 @@
     <string name="workouts_title">Entrenamientos · Ritmo</string>
     <string name="menu_widget_name">Ritmo · Comidas</string>
     <string name="workout_widget_name">Ritmo · Entrenamientos</string>
+    <string name="menu_widget_wide_name">Ritmo · Comidas 4×2</string>
+    <string name="workout_widget_wide_name">Ritmo · Entrenamientos 4×2</string>
     <string name="menu_widget_description">Ritmo · Próxima comida</string>
     <string name="workout_widget_description">Ritmo · Próxima sesión y ejercicios planificados</string>
 </resources>

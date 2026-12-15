@@ -1,0 +1,21 @@
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/workout_widget_root" android:layout_width="match_parent" android:layout_height="match_parent"
+    android:orientation="vertical" android:padding="8dp" android:background="@drawable/widget_workout_surface">
+    <LinearLayout android:layout_width="match_parent" android:layout_height="28dp" android:gravity="center_vertical" android:orientation="horizontal">
+        <ImageView android:layout_width="22dp" android:layout_height="22dp" android:src="@drawable/ic_ritmo_foreground" android:contentDescription="Ritmo" />
+        <TextView android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:layout_marginStart="4dp"
+            android:text="Ritmo" android:textColor="#245E54" android:textSize="12sp" android:textStyle="bold" />
+        <ImageButton android:id="@+id/widget_home" android:layout_width="34dp" android:layout_height="28dp" android:src="@drawable/ic_home_24"
+            android:contentDescription="Abrir Ritmo" android:background="@drawable/widget_home_background" android:tint="#245E54" android:padding="6dp" />
+    </LinearLayout>
+    <FrameLayout android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1">
+        <ListView android:id="@+id/workout_widget_list" android:layout_width="match_parent" android:layout_height="match_parent"
+            android:divider="#00000000" android:dividerHeight="5dp" android:cacheColorHint="#00000000"
+            android:clipToPadding="false" android:paddingBottom="50dp" android:scrollbars="none" />
+        <TextView android:id="@+id/workout_widget_empty" android:layout_width="match_parent" android:layout_height="match_parent"
+            android:gravity="center" android:text="Sin sesiones planificadas" android:textColor="#526E69" android:textSize="12sp" android:padding="8dp" android:visibility="gone" />
+        <ImageButton android:id="@+id/workout_widget_add" android:layout_width="46dp" android:layout_height="46dp" android:layout_gravity="bottom|end"
+            android:layout_marginEnd="4dp" android:layout_marginBottom="4dp" android:src="@drawable/ic_add_24"
+            android:contentDescription="Añadir entrenamiento" android:background="@drawable/widget_fab_background" android:tint="#FFFFFFFF" android:padding="12dp" android:elevation="4dp" />
+    </FrameLayout>
+</LinearLayout>

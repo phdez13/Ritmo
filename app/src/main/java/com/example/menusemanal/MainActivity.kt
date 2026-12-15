@@ -19,6 +19,9 @@ import android.widget.*
 import com.google.android.material.appbar.MaterialToolbar
 import com.google.android.material.button.MaterialButton
 import com.google.android.material.card.MaterialCardView
+import com.google.android.material.bottomsheet.BottomSheetDialog
+import com.google.android.material.textfield.TextInputEditText
+import com.google.android.material.textfield.TextInputLayout
 import com.google.android.material.bottomnavigation.BottomNavigationView
 import com.google.android.material.floatingactionbutton.FloatingActionButton
 import java.time.LocalDate
@@ -35,23 +38,13 @@ class MainActivity : Activity() {
     private val calendarRequest = 813
     private var selectedDate: LocalDate = LocalDate.now()
     private var windowStart: LocalDate = LocalDate.now()
-    private var preserveLaunchDateOnResume = false
     private var firstLoadedDate: LocalDate = LocalDate.now()
     private var lastLoadedDate: LocalDate = LocalDate.now().plusDays(6)
+    private var focusedMeal: ScheduledMeal? = null
+    private var loadingPreviousDays = false
 
     override fun onResume() {
         super.onResume()
-        if (!preserveLaunchDateOnResume && ::list.isInitialized) {
-            val today = LocalDate.now()
-            if (selectedDate != today || windowStart != today) {
-                selectedDate = today
-                windowStart = today
-                firstLoadedDate = today
-                lastLoadedDate = today.plusDays(6)
-                render()
-            }
-        }
-        preserveLaunchDateOnResume = false
         MenuWidget.refresh(this)
         MealReminderScheduler.scheduleNext(this)
     }
@@ -60,7 +53,6 @@ class MainActivity : Activity() {
         super.onCreate(savedInstanceState)
         val requestedDate = (intent.getStringExtra(EXTRA_OPEN_DATE) ?: intent.getStringExtra(MenuWidget.EXTRA_MEAL_DATE))
             ?.let { runCatching { LocalDate.parse(it) }.getOrNull() }
-        preserveLaunchDateOnResume = requestedDate != null || isChangingConfigurations
         val restoredDate = if (isChangingConfigurations) savedInstanceState?.getString("selected_date")
             ?.let { runCatching { LocalDate.parse(it) }.getOrNull() } else null
         selectedDate = requestedDate ?: restoredDate ?: LocalDate.now()
@@ -76,8 +68,7 @@ class MainActivity : Activity() {
             insets
         }
         val toolbar = MaterialToolbar(this).apply {
-            title = getString(R.string.app_name)
-            subtitle = "Menú · planificación"
+            title = "Menú"
             setNavigationIcon(R.drawable.ic_menu_24)
             navigationContentDescription = "Calendario y ajustes"
             setNavigationOnClickListener { showNavigationMenu(this) }
@@ -106,13 +97,22 @@ class MainActivity : Activity() {
         root.addView(contentFrame, LinearLayout.LayoutParams(-1, 0, 1f))
         root.addView(bottomNavigation(), LinearLayout.LayoutParams(-1, ViewGroup.LayoutParams.WRAP_CONTENT))
         setContentView(root)
-        PlanData.day(this, selectedDate) // Runs the one-time migration before the date rail is drawn.
-        render()
         val mealName = intent.getStringExtra(MenuWidget.EXTRA_MEAL_NAME)
+        val mealTime = intent.getStringExtra(MenuWidget.EXTRA_MEAL_TIME)
         val dateString = intent.getStringExtra(MenuWidget.EXTRA_MEAL_DATE) ?: intent.getStringExtra(EXTRA_OPEN_DATE)
         val targetDate = dateString?.let { runCatching { LocalDate.parse(it) }.getOrNull() }
-        if (mealName != null && targetDate != null) list.post {
-            PlanData.day(this, targetDate).firstOrNull { it.name == mealName }?.let { showDetails(it, targetDate) }
+        PlanData.day(this, selectedDate) // Runs the one-time migration before the date rail is drawn.
+        val requestedMeal = if (mealName != null && targetDate != null) {
+            PlanData.day(this, targetDate).firstOrNull { it.name == mealName && (mealTime == null || it.time == mealTime) }
+                ?.let { ScheduledMeal(it, targetDate) }
+        } else null
+        val initialFocus = requestedMeal ?: PlanData.mealTimeFocus(PlanData.history(this)).highlighted
+        val anchorDate = initialFocus?.date ?: selectedDate
+        firstLoadedDate = minOf(selectedDate, anchorDate.minusDays(7))
+        lastLoadedDate = maxOf(selectedDate.plusDays(6), anchorDate.plusDays(6))
+        render(initialFocus)
+        if (requestedMeal != null) list.post {
+            PlanData.day(this, targetDate!!).firstOrNull { it.name == mealName && (mealTime == null || it.time == mealTime) }?.let { showDetails(it, targetDate) }
         }
         if (intent.getBooleanExtra(EXTRA_SHOW_CREATE, false)) list.post { showCreateMenu() }
     }
@@ -123,30 +123,34 @@ class MainActivity : Activity() {
         super.onSaveInstanceState(outState)
     }
 
-    private fun render() {
+    private fun render(focus: ScheduledMeal? = null) {
+        focusedMeal = focus
         renderDayRail()
-        rebuildDayStream(selectedDate)
+        rebuildDayStream(selectedDate, focusMeal = focus)
     }
 
     private fun renderDayRail() {
         if (!::dayRail.isInitialized) return
         dayRail.removeAllViews()
         val header = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(0, dp(2), 0, dp(6)) }
-        header.addView(navDateButton("‹") { showPreviousDays() })
+        header.addView(navDateButton("‹") { moveDayCarousel(-1) })
         header.addView(TextView(this).apply {
             text = "${selectedDate.format(DateTimeFormatter.ofPattern("EEE d MMM", java.util.Locale("es", "ES")))} · ${selectedDate.plusDays(6).format(DateTimeFormatter.ofPattern("d MMM", java.util.Locale("es", "ES")))}"
             textSize = 14f; setTextColor(AppStyle.muted); setTypeface(null, android.graphics.Typeface.BOLD); gravity = Gravity.CENTER_VERTICAL
         }, LinearLayout.LayoutParams(0, dp(38), 1f))
-        header.addView(navDateButton("›") { showNextDays(navigate = true) })
+        header.addView(navDateButton("›") { moveDayCarousel(1) })
         header.addView(TextView(this).apply {
             text = "Hoy"; gravity = Gravity.CENTER; textSize = 13f; setTextColor(0xFF245E54.toInt()); setTypeface(null, android.graphics.Typeface.BOLD)
             setPadding(dp(8), 0, dp(4), 0); setOnClickListener { jumpToDate(LocalDate.now()) }
         }, LinearLayout.LayoutParams(dp(42), dp(38)))
         dayRail.addView(header)
-        val dates = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setPadding(0, 0, 0, dp(5)) }
+        val dates = DayRibbonLayout(this) { direction -> moveDayCarousel(direction) }.apply {
+            orientation = LinearLayout.HORIZONTAL; setPadding(0, 0, 0, dp(5)); isClickable = true
+        }
+        val plannedDates = PlanData.hasPlans(this, selectedDate, selectedDate.plusDays(6))
         (0..6).forEach { offset ->
             val date = selectedDate.plusDays(offset.toLong())
-            val planned = PlanData.hasPlans(this, date, date).isNotEmpty()
+            val planned = date in plannedDates
             val picked = date == selectedDate
             val chip = FrameLayout(this).apply {
                 background = rounded(if (picked) 0xFF245E54.toInt() else if (planned) 0xFFE7F3ED.toInt() else AppStyle.white, 15f)
@@ -168,31 +172,36 @@ class MainActivity : Activity() {
         })
     }
 
-    private fun rebuildDayStream(scrollTo: LocalDate, offset: Int = 0) {
+    private fun rebuildDayStream(scrollTo: LocalDate, offset: Int = 0, focusMeal: ScheduledMeal? = null) {
         if (!::list.isInitialized) return
         list.removeAllViews()
-        list.addView(TextView(this).apply { text = "Comidas"; textSize = 22f; setTextColor(AppStyle.ink); setTypeface(null, android.graphics.Typeface.BOLD); setPadding(dp(2), dp(8), dp(2), dp(12)) })
         val lastPlanned = PlanData.history(this).maxOfOrNull { it.date }
-        val streamEnd = lastPlanned?.takeIf { it >= firstLoadedDate }?.let { minOf(lastLoadedDate, it) }
-        if (streamEnd != null) {
+        val neededEnd = maxOf(LocalDate.now(), scrollTo, focusMeal?.date ?: scrollTo, lastPlanned ?: scrollTo)
+        val streamEnd = minOf(lastLoadedDate, neededEnd)
+        if (!streamEnd.isBefore(firstLoadedDate)) {
             var date = firstLoadedDate
             while (!date.isAfter(streamEnd)) { addMealDay(date); date = date.plusDays(1) }
         }
         val more = lastPlanned != null && lastPlanned > lastLoadedDate
         if (more) list.addView(MaterialButton(this).apply { text = "Seguir viendo días"; setOnClickListener { showNextDays() } },
             LinearLayout.LayoutParams(-1, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(8); bottomMargin = dp(14) })
-        else list.addView(TextView(this).apply { text = "No hay nada más planificado."; textSize = 14f; setTextColor(AppStyle.muted); gravity = Gravity.CENTER; setPadding(dp(16), dp(16), dp(16), dp(24)) })
-        list.post { scrollToDate(scrollTo, offset) }
+        else if (lastPlanned != null && lastPlanned >= firstLoadedDate) list.addView(TextView(this).apply {
+            text = "Hasta aquí llega tu planificación."; textSize = 13f; setTextColor(AppStyle.muted); gravity = Gravity.CENTER; setPadding(dp(16), dp(10), dp(16), dp(24))
+        })
+        list.post { if (focusMeal != null) scrollToMeal(focusMeal) else scrollToDate(scrollTo, offset) }
     }
 
     private fun addMealDay(date: LocalDate) {
-        val dayCard = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(16), dp(16), dp(16), dp(14)); background = rounded(AppStyle.white, 22f); tag = date }
+        val daySection = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; tag = date }
         val fullDate = date.format(DateTimeFormatter.ofPattern("EEEE d 'de' MMMM", java.util.Locale("es", "ES"))).replaceFirstChar { it.uppercase() }
-        dayCard.addView(TextView(this).apply { text = fullDate; textSize = 13f; setTextColor(0xFF66716A.toInt()); setTypeface(null, android.graphics.Typeface.BOLD) })
+        daySection.addView(TextView(this).apply {
+            text = fullDate; textSize = 16f; setTextColor(AppStyle.ink); setTypeface(null, android.graphics.Typeface.BOLD)
+            setPadding(dp(2), dp(12), dp(2), dp(10))
+        })
         val meals = PlanData.day(this, date).sortedBy { it.time }
-        if (meals.isEmpty()) dayCard.setPadding(dp(16), dp(12), dp(16), dp(12))
-        else meals.forEach { meal -> dayCard.addView(mealCard(meal, date), LinearLayout.LayoutParams(-1, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(9) }) }
-        list.addView(dayCard, LinearLayout.LayoutParams(-1, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(14) })
+        if (meals.isEmpty()) daySection.addView(emptyDayCard(if (date == LocalDate.now()) "Hoy queda sin comidas previstas." else "No hay comidas previstas para este día."))
+        else meals.forEach { meal -> daySection.addView(mealCard(meal, date), LinearLayout.LayoutParams(-1, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(9) }) }
+        list.addView(daySection, LinearLayout.LayoutParams(-1, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(14) })
     }
 
     private fun updateSelectedFromScroll(y: Int) {
@@ -201,6 +210,19 @@ class MainActivity : Activity() {
         } ?: return
         val date = visible.tag as LocalDate
         if (date != selectedDate) { selectedDate = date; windowStart = date; renderDayRail() }
+        if (y <= dp(24)) prependPreviousDays()
+    }
+
+    private fun prependPreviousDays() {
+        if (loadingPreviousDays) return
+        val oldestPlan = PlanData.history(this).minOfOrNull { it.date } ?: return
+        if (firstLoadedDate <= oldestPlan) return
+        val anchor = (list.getChildAt(0)?.tag as? LocalDate) ?: firstLoadedDate
+        val screenOffset = list.getChildAt(0)?.top?.minus(timelineScroll.scrollY) ?: 0
+        firstLoadedDate = maxOf(oldestPlan, firstLoadedDate.minusDays(7))
+        loadingPreviousDays = true
+        rebuildDayStream(anchor, offset = screenOffset)
+        list.post { loadingPreviousDays = false }
     }
 
     private fun scrollToDate(date: LocalDate, offset: Int = 0) {
@@ -208,24 +230,28 @@ class MainActivity : Activity() {
         timelineScroll.smoothScrollTo(0, (child.top - offset).coerceAtLeast(0))
     }
 
+    private fun scrollToMeal(item: ScheduledMeal) {
+        val card = list.findViewWithTag<View>(item) ?: run { scrollToDate(item.date); return }
+        val position = android.graphics.Rect(0, 0, card.width, card.height)
+        list.offsetDescendantRectToMyCoords(card, position)
+        timelineScroll.smoothScrollTo(0, position.top)
+    }
+
     private fun jumpToDate(date: LocalDate) {
         selectedDate = date
-        if (date < firstLoadedDate) { firstLoadedDate = date; lastLoadedDate = maxOf(lastLoadedDate, date.plusDays(6)); rebuildDayStream(date) }
+        if (date < firstLoadedDate) { firstLoadedDate = date.minusDays(6); rebuildDayStream(date) }
         else if (date > lastLoadedDate) { lastLoadedDate = date.plusDays(6); rebuildDayStream(date) }
+        else if ((0 until list.childCount).none { list.getChildAt(it).tag == date }) rebuildDayStream(date)
         else scrollToDate(date)
         renderDayRail()
     }
 
     private fun showPreviousDays() {
-        firstLoadedDate = firstLoadedDate.minusDays(7)
-        selectedDate = firstLoadedDate
-        windowStart = selectedDate
-        rebuildDayStream(selectedDate)
-        renderDayRail()
+        moveDayCarousel(-1)
     }
 
     private fun showNextDays(navigate: Boolean = false) {
-        val target = if (navigate) selectedDate.plusDays(7) else lastLoadedDate.plusDays(1)
+        val target = if (navigate) selectedDate.plusDays(1) else lastLoadedDate.plusDays(1)
         val lastPlanned = PlanData.history(this).maxOfOrNull { it.date }
         if (navigate && lastPlanned != null && target > lastPlanned) { firstLoadedDate = target; lastLoadedDate = target.plusDays(6) }
         else if (target > lastLoadedDate) lastLoadedDate = maxOf(lastLoadedDate.plusDays(7), target.plusDays(6))
@@ -235,11 +261,32 @@ class MainActivity : Activity() {
         renderDayRail()
     }
 
+    private fun moveDayCarousel(direction: Int) {
+        val target = selectedDate.plusDays(direction.toLong())
+        selectedDate = target; windowStart = target
+        var rebuild = false
+        if (target < firstLoadedDate) { firstLoadedDate = target.minusDays(6); rebuild = true }
+        if (target > lastLoadedDate) { lastLoadedDate = target.plusDays(6); rebuild = true }
+        if (rebuild || (0 until list.childCount).none { list.getChildAt(it).tag == target }) rebuildDayStream(target)
+        else timelineScroll.post { scrollToDate(target) }
+        renderDayRail()
+    }
+
+    private fun emptyDayCard(message: String): MaterialCardView = MaterialCardView(this).apply {
+        radius = dp(16).toFloat(); cardElevation = 0f; setCardBackgroundColor(0xFFF3EEE8.toInt())
+        val row = LinearLayout(this@MainActivity).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(dp(14), dp(13), dp(14), dp(13)) }
+        row.addView(TextView(this@MainActivity).apply { text = "○"; textSize = 18f; setTextColor(0xFF819087.toInt()) }, LinearLayout.LayoutParams(dp(28), -2))
+        row.addView(TextView(this@MainActivity).apply { text = message; textSize = 14f; setTextColor(AppStyle.muted) })
+        addView(row)
+    }
+
     private fun mealCard(meal: Meal, date: LocalDate): MaterialCardView {
         val card = MaterialCardView(this).apply {
             radius = dp(18).toFloat(); cardElevation = 0f; setCardBackgroundColor(0xFFFFF3E9.toInt()); isClickable = true; isFocusable = true
-            contentDescription = "${MealMoments.labelFor(meal.slot)}, ${displayMealName(meal)}. Toca para editar"
-            setOnClickListener { editMeal(date, meal) }
+            tag = ScheduledMeal(meal, date)
+            if (ScheduledMeal(meal, date) == focusedMeal) { strokeWidth = dp(2); setStrokeColor(0xFF80A797.toInt()) }
+            contentDescription = "${MealMoments.labelFor(meal.slot)}, ${displayMealName(meal)}. Toca para ver detalles"
+            setOnClickListener { showDetails(meal, date) }
         }
         val body = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(14), dp(12), dp(14), dp(13)) }
         val meta = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
@@ -253,15 +300,24 @@ class MainActivity : Activity() {
             text = displayMealName(meal); textSize = 19f; setTextColor(AppStyle.ink); setTypeface(null, android.graphics.Typeface.BOLD)
             setPadding(0, dp(7), 0, dp(4)); maxLines = 2; ellipsize = android.text.TextUtils.TruncateAt.END
         })
-        if (meal.ingredients.isNotBlank() && !isDuplicateDescription(meal)) body.addView(TextView(this).apply {
-            text = meal.ingredients; textSize = 14f; setTextColor(AppStyle.muted); maxLines = 3; ellipsize = android.text.TextUtils.TruncateAt.END
+        val cardDescription = meal.description.ifBlank { meal.ingredients.takeUnless { isDuplicateDescription(meal) }.orEmpty() }
+        if (cardDescription.isNotBlank()) body.addView(TextView(this).apply {
+            text = cardDescription; textSize = 14f; setTextColor(AppStyle.muted); maxLines = 3; ellipsize = android.text.TextUtils.TruncateAt.END
         })
         if (meal.calories.isNotBlank()) body.addView(TextView(this).apply { text = "${meal.calories} kcal"; textSize = 13f; setTextColor(AppStyle.muted); setPadding(0, dp(6), 0, 0) })
-        body.addView(TextView(this).apply {
+        val actions = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(0, dp(8), 0, 0) }
+        actions.addView(TextView(this).apply {
+            val completion = PlanCompletion.meal(this@MainActivity, ScheduledMeal(meal, date))
+            text = when (completion) { PlanCompletion.DONE -> "✓ Cumplida · Detalles →"; PlanCompletion.SKIPPED -> "– No realizada · Detalles →"; else -> "◷ Pendiente · Detalles →" }
+            textSize = 13f; setTextColor(AppStyle.muted); contentDescription = "Estado: $text. Toca para ver detalles y actualizarlo"
+            setOnClickListener { showDetails(meal, date) }
+        }, LinearLayout.LayoutParams(0, -2, 1f))
+        actions.addView(TextView(this).apply {
             text = "✎  Editar"; textSize = 13f; setTextColor(0xFF245E54.toInt()); setTypeface(null, android.graphics.Typeface.BOLD)
-            gravity = Gravity.END; setPadding(dp(8), dp(9), 0, 0); contentDescription = "Editar ${displayMealName(meal)}"
+            gravity = Gravity.END; contentDescription = "Editar ${displayMealName(meal)}"
             setOnClickListener { editMeal(date, meal) }
         })
+        body.addView(actions)
         card.addView(body)
         return card
     }
@@ -295,6 +351,7 @@ class MainActivity : Activity() {
 
     private fun showNavigationMenu(anchor: android.view.View) {
         RitmoActionSheet.show(this, "Ritmo", "Planifica tu día a día", listOf(
+            RitmoSheetChoice("◔", "Progreso", "Ver cómo va tu planificación") { startActivity(Intent(this, DashboardActivity::class.java)) },
             RitmoSheetChoice("▦", "Calendario", "Consultar planes anteriores") { openCalendar() },
             RitmoSheetChoice("🏋", "Entrenamientos", "Abrir el otro espacio de planificación") { startActivity(Intent(this, WorkoutActivity::class.java)) },
             RitmoSheetChoice("⚙", "Ajustes", "Personalizar horarios y preferencias") { startActivity(Intent(this, SettingsActivity::class.java)) }
@@ -320,34 +377,55 @@ class MainActivity : Activity() {
                 if (existing == null) time.setText(MealMoments.time(this@MainActivity, slotIds[position]))
             }
         }
-        val name = field("Plato · ej. Tostadas con queso y tomate", existing?.let(::displayMealName).orEmpty())
-        val ingredients = field("Ingredientes y cantidades · ej. arroz 80 g, pollo 150 g", existing?.ingredients.orEmpty())
-        val calories = field("Calorías por ración · opcional", existing?.calories.orEmpty())
-        val link = field("Enlace a receta · opcional", existing?.link.orEmpty())
+        val name = field("Nombre del plato", existing?.let(::displayMealName).orEmpty())
+        val description = field("Descripción (opcional)", existing?.description.orEmpty()).apply { minLines = 2; gravity = Gravity.TOP }
+        val ingredients = field("Ingredientes y cantidades (opcional)", existing?.ingredients.orEmpty()).apply { minLines = 2; gravity = Gravity.TOP }
+        val calories = field("Calorías · kcal (opcional)", existing?.calories.orEmpty())
+        val link = field("Enlace a receta (opcional)", existing?.link.orEmpty())
+        val dialog = BottomSheetDialog(this)
         val box = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL; setPadding(8, 4, 8, 0)
-            addView(TextView(this@MainActivity).apply { text = "Momento"; textSize = 13f; setTextColor(AppStyle.muted) })
-            addView(slotSpinner); addView(name); addView(time); addView(ingredients); addView(calories); addView(link)
+            orientation = LinearLayout.VERTICAL; setPadding(dp(24), dp(12), dp(24), dp(20)); setBackgroundColor(0xFFFFFBF7.toInt())
         }
-        val dialog = AlertDialog.Builder(this).setTitle("${if (existing == null) "Añadir" else "Editar"} · ${date.format(DateTimeFormatter.ofPattern("EEE d MMM", java.util.Locale("es", "ES")))}")
-            .setView(box).setNegativeButton("Cancelar", null).setPositiveButton("Guardar", null).create()
-        dialog.setOnShowListener {
-            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
-                val enteredName = name.text.toString().trim()
-                val enteredTime = time.text.toString().trim()
-                if (enteredName.isBlank()) { name.error = "Escribe el nombre del plato"; return@setOnClickListener }
-                if (!enteredTime.matches(Regex("(?:[01]\\d|2[0-3]):[0-5]\\d"))) { time.error = "Usa HH:mm, por ejemplo 14:00"; return@setOnClickListener }
-                val items = PlanData.day(this, date).toMutableList()
-                existing?.let { items.remove(it) }
-                items += Meal(date.dayOfWeek.value, enteredTime, enteredName, ingredients.text.toString().trim(), calories.text.toString().trim(), slotIds[slotSpinner.selectedItemPosition], true, link.text.toString().trim())
-                PlanData.saveDay(this, date, items)
-                render(); dialog.dismiss()
-            }
-        }
+        box.addView(View(this).apply { background = AppStyle.run { this@MainActivity.roundRect(0xFFD8D0C7.toInt(), 4f) } }, LinearLayout.LayoutParams(dp(36), dp(4)).apply { gravity = Gravity.CENTER_HORIZONTAL; bottomMargin = dp(18) })
+        box.addView(TextView(this).apply { text = "${if (existing == null) "Nueva comida" else "Editar comida"}"; textSize = 22f; setTextColor(AppStyle.ink); setTypeface(null, android.graphics.Typeface.BOLD) })
+        box.addView(TextView(this).apply { text = date.format(DateTimeFormatter.ofPattern("EEEE d 'de' MMMM", java.util.Locale("es", "ES"))).replaceFirstChar { it.uppercase() }; textSize = 14f; setTextColor(AppStyle.muted); setPadding(0, dp(3), 0, dp(14)) })
+        val fields = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        fields.addView(TextView(this).apply { text = "MOMENTO"; textSize = 11f; setTextColor(0xFF47766C.toInt()); setTypeface(null, android.graphics.Typeface.BOLD); setPadding(dp(4), dp(4), 0, dp(2)) })
+        fields.addView(slotSpinner)
+        fields.addView(materialField("Plato", name))
+        fields.addView(materialField("Hora · HH:mm", time))
+        fields.addView(materialField("Descripción", description))
+        fields.addView(materialField("Ingredientes y cantidades", ingredients))
+        fields.addView(materialField("Calorías · kcal", calories))
+        fields.addView(materialField("Enlace a receta", link))
+        val scroll = ScrollView(this).apply { isFillViewport = false; addView(fields) }
+        box.addView(scroll, LinearLayout.LayoutParams(-1, dp(440)))
+        val actions = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.END; setPadding(0, dp(12), 0, 0) }
+        actions.addView(MaterialButton(this).apply { text = "Cancelar"; setOnClickListener { dialog.dismiss() } })
+        actions.addView(MaterialButton(this).apply { text = "Guardar"; setOnClickListener {
+            val enteredName = name.text.toString().trim()
+            val enteredTime = time.text.toString().trim()
+            if (enteredName.isBlank()) { name.error = "Escribe el nombre del plato"; return@setOnClickListener }
+            if (!enteredTime.matches(Regex("(?:[01]\\d|2[0-3]):[0-5]\\d"))) { time.error = "Usa HH:mm, por ejemplo 14:00"; return@setOnClickListener }
+            val items = PlanData.day(this@MainActivity, date).toMutableList()
+            existing?.let { items.remove(it) }
+            items += Meal(date.dayOfWeek.value, enteredTime, enteredName, ingredients.text.toString().trim(), calories.text.toString().trim(), slotIds[slotSpinner.selectedItemPosition], true, link.text.toString().trim(), description.text.toString().trim())
+            PlanData.saveDay(this@MainActivity, date, items)
+            dialog.dismiss(); render()
+        } }, LinearLayout.LayoutParams(-2, -2).apply { leftMargin = dp(8) })
+        box.addView(actions)
+        dialog.setContentView(box)
         dialog.show()
     }
 
-    private fun field(hintText: String, initial: String = ""): EditText = EditText(this).apply { hint = hintText; setText(initial); textSize = 15f; if (hintText.startsWith("Calorías")) inputType = InputType.TYPE_CLASS_NUMBER }
+    private fun materialField(label: String, editText: EditText): TextInputLayout = TextInputLayout(this).apply {
+        hint = label; boxBackgroundMode = TextInputLayout.BOX_BACKGROUND_OUTLINE
+        setBoxCornerRadii(dp(14).toFloat(), dp(14).toFloat(), dp(14).toFloat(), dp(14).toFloat())
+        addView(editText, -1, -2)
+        layoutParams = LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(10) }
+    }
+
+    private fun field(hintText: String, initial: String = ""): EditText = TextInputEditText(this).apply { setText(initial); textSize = 15f; if (hintText.startsWith("Calorías")) inputType = InputType.TYPE_CLASS_NUMBER }
 
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
     private fun rounded(color: Int, radius: Float = 20f) = AppStyle.run { this@MainActivity.roundRect(color, radius) }
@@ -479,30 +557,31 @@ class MainActivity : Activity() {
     }
 
     private fun showDetails(meal: Meal, date: LocalDate = selectedDate) {
-        val detail = buildString {
-            append("${date.format(DateTimeFormatter.ofPattern("EEEE d 'de' MMMM yyyy", java.util.Locale("es", "ES"))).replaceFirstChar { it.uppercase() }} · ${meal.time}\n")
-            append("${MealMoments.labelFor(meal.slot)}\n\n")
-            append("Ración: ${MenuData.servingLabel(this@MainActivity)}\n\n")
-            if (!isDuplicateDescription(meal)) append("Ingredientes y cantidades\n${meal.ingredients.ifBlank { "Sin detalles añadidos" }}")
-            append("\n\nCalorías por ración\n${meal.calories.takeIf { it.isNotBlank() }?.let { "$it kcal" } ?: "No indicadas"}")
-            if (meal.link.isNotBlank()) append("\n\nReceta\n${meal.link}")
+        val fullDate = date.format(DateTimeFormatter.ofPattern("EEEE d 'de' MMMM yyyy", java.util.Locale("es", "ES"))).replaceFirstChar { it.uppercase() }
+        val items = buildList {
+            add(RitmoDetailItem("Descripción", meal.description.ifBlank { "Sin descripción añadida." }))
+            if (meal.ingredients.isNotBlank() && !isDuplicateDescription(meal)) add(RitmoDetailItem("Ingredientes y cantidades", meal.ingredients))
+            add(RitmoDetailItem("Energía", meal.calories.takeIf { it.isNotBlank() }?.let { "$it kcal" } ?: "Sin dato de calorías."))
+            if (meal.link.isNotBlank()) add(RitmoDetailItem("Receta", meal.link, isLink = true))
         }
-        val dialog = AlertDialog.Builder(this).setTitle(displayMealName(meal)).setMessage(detail).setPositiveButton("Cerrar", null)
-            .setNeutralButton("Editar") { _, _ -> editMeal(date, meal) }
-            .setNegativeButton("Eliminar") { _, _ ->
+        RitmoDetailsSheet.show(this, displayMealName(meal), "$fullDate · ${meal.time} · ${MealMoments.labelFor(meal.slot)}", items,
+            onEdit = { editMeal(date, meal) },
+            onDelete = {
+                AlertDialog.Builder(this).setTitle("Eliminar comida")
+                    .setMessage("¿Quieres eliminar ${displayMealName(meal)} de este día?")
+                    .setNegativeButton("Cancelar", null)
+                    .setPositiveButton("Eliminar") { _, _ ->
                 val meals = PlanData.day(this, date).toMutableList()
                 val index = meals.indexOf(meal)
                 if (index >= 0) meals.removeAt(index)
                 PlanData.saveDay(this, date, meals); render()
-            }.create()
-        dialog.setOnShowListener {
-            val message = dialog.findViewById<TextView>(android.R.id.message)
-            if (!meal.link.isNullOrBlank() && message != null) {
-                android.text.util.Linkify.addLinks(message, android.text.util.Linkify.WEB_URLS)
-                message.movementMethod = android.text.method.LinkMovementMethod.getInstance()
-            }
-        }
-        dialog.show()
+                    }.show()
+            },
+            completionStatus = PlanCompletion.meal(this, ScheduledMeal(meal, date)),
+            onCompletionChange = { status ->
+                PlanCompletion.setMeal(this, ScheduledMeal(meal, date), status)
+                render()
+            })
     }
 
     companion object {

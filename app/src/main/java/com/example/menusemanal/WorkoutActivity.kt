@@ -35,23 +35,12 @@ class WorkoutActivity : Activity() {
     private val calendarRequest = 723
     private var selectedDate: LocalDate = LocalDate.now()
     private var windowStart: LocalDate = LocalDate.now()
-    private var preserveLaunchDateOnResume = false
     private var firstLoadedDate: LocalDate = LocalDate.now()
     private var lastLoadedDate: LocalDate = LocalDate.now().plusDays(6)
+    private var loadingPreviousDays = false
 
     override fun onResume() {
         super.onResume()
-        if (!preserveLaunchDateOnResume && ::list.isInitialized) {
-            val today = LocalDate.now()
-            if (selectedDate != today || windowStart != today) {
-                selectedDate = today
-                windowStart = today
-                firstLoadedDate = today
-                lastLoadedDate = today.plusDays(6)
-                render()
-            }
-        }
-        preserveLaunchDateOnResume = false
         WorkoutWidget.refresh(this)
         WorkoutReminderScheduler.scheduleNext(this)
     }
@@ -60,12 +49,9 @@ class WorkoutActivity : Activity() {
         super.onCreate(savedInstanceState)
         val requestedDate = (intent.getStringExtra(EXTRA_OPEN_DATE) ?: intent.getStringExtra(WorkoutWidget.EXTRA_DATE))
             ?.let { runCatching { LocalDate.parse(it) }.getOrNull() }
-        preserveLaunchDateOnResume = requestedDate != null || isChangingConfigurations
         val restoredDate = if (isChangingConfigurations) savedInstanceState?.getString("selected_date")
             ?.let { runCatching { LocalDate.parse(it) }.getOrNull() } else null
         selectedDate = requestedDate ?: restoredDate ?: LocalDate.now()
-        firstLoadedDate = selectedDate
-        lastLoadedDate = selectedDate.plusDays(6)
         windowStart = if (isChangingConfigurations) savedInstanceState?.getString("window_start")
             ?.let { runCatching { LocalDate.parse(it) }.getOrNull() } ?: selectedDate else selectedDate
 
@@ -77,8 +63,7 @@ class WorkoutActivity : Activity() {
             insets
         }
         root.addView(MaterialToolbar(this).apply {
-            title = getString(R.string.app_name)
-            subtitle = "Entrenamientos · planificación"
+            title = "Entrenamientos"
             setNavigationIcon(R.drawable.ic_menu_24)
             navigationContentDescription = "Abrir ajustes"
             setNavigationOnClickListener { showSettings(this) }
@@ -107,12 +92,26 @@ class WorkoutActivity : Activity() {
         root.addView(content, LinearLayout.LayoutParams(-1, 0, 1f))
         root.addView(bottomNavigation(), LinearLayout.LayoutParams(-1, ViewGroup.LayoutParams.WRAP_CONTENT))
         setContentView(root)
-        WorkoutData.day(this, selectedDate) // Migrates the existing weekly routine once.
-        render()
-
         val title = intent.getStringExtra(EXTRA_OPEN_TITLE) ?: intent.getStringExtra(WorkoutWidget.EXTRA_TITLE)
-        if (title != null && requestedDate != null) list.post {
-            WorkoutData.day(this, requestedDate).firstOrNull { it.title == title }?.let { showWorkout(it, requestedDate) }
+        val widgetTime = intent.getStringExtra(WorkoutWidget.EXTRA_TIME)
+        val widgetCategory = intent.getStringExtra(WorkoutWidget.EXTRA_CATEGORY)
+        WorkoutData.day(this, selectedDate) // Migrates the existing weekly routine once.
+        val requestedWorkout = if (title != null && requestedDate != null) {
+            WorkoutData.day(this, requestedDate).firstOrNull { workout ->
+                workout.title == title && (widgetTime == null || workout.time == widgetTime) && (widgetCategory == null || workout.category == widgetCategory)
+            }?.let { ScheduledWorkout(it, requestedDate) }
+        } else null
+        val today = LocalDate.now()
+        val timeline = WorkoutData.timeline(this, from = today.minusDays(7))
+        val initialFocus = requestedWorkout ?: WorkoutData.timeFocus(timeline).highlighted
+        val anchorDate = initialFocus?.date ?: selectedDate
+        firstLoadedDate = minOf(selectedDate, anchorDate.minusDays(7))
+        lastLoadedDate = maxOf(selectedDate.plusDays(6), anchorDate.plusDays(6))
+        render(initialFocus)
+        if (requestedWorkout != null) list.post {
+            WorkoutData.day(this, requestedDate!!).firstOrNull { workout ->
+                workout.title == title && (widgetTime == null || workout.time == widgetTime) && (widgetCategory == null || workout.category == widgetCategory)
+            }?.let { showWorkout(it, requestedDate) }
         }
         if (intent.getBooleanExtra(EXTRA_SHOW_CREATE, false)) list.post { showCreateMenu() }
     }
@@ -123,30 +122,36 @@ class WorkoutActivity : Activity() {
         super.onSaveInstanceState(outState)
     }
 
-    private fun render() {
+    private var focusedWorkout: ScheduledWorkout? = null
+
+    private fun render(focus: ScheduledWorkout? = focusedWorkout) {
+        focusedWorkout = focus
         renderDayRail()
-        rebuildDayStream(selectedDate)
+        rebuildDayStream(selectedDate, focus = focus)
     }
 
     private fun renderDayRail() {
         if (!::dayRail.isInitialized) return
         dayRail.removeAllViews()
         val header = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(0, dp(2), 0, dp(6)) }
-        header.addView(navDateButton("‹") { showPreviousDays() })
+        header.addView(navDateButton("‹") { moveDayCarousel(-1) })
         header.addView(TextView(this).apply {
             text = "${selectedDate.format(DateTimeFormatter.ofPattern("EEE d MMM", java.util.Locale("es", "ES")))} · ${selectedDate.plusDays(6).format(DateTimeFormatter.ofPattern("d MMM", java.util.Locale("es", "ES")))}"
             textSize = 14f; setTextColor(AppStyle.muted); setTypeface(null, android.graphics.Typeface.BOLD); gravity = Gravity.CENTER_VERTICAL
         }, LinearLayout.LayoutParams(0, dp(38), 1f))
-        header.addView(navDateButton("›") { showNextDays(navigate = true) })
+        header.addView(navDateButton("›") { moveDayCarousel(1) })
         header.addView(TextView(this).apply {
             text = "Hoy"; gravity = Gravity.CENTER; textSize = 13f; setTextColor(0xFF245E54.toInt()); setTypeface(null, android.graphics.Typeface.BOLD)
             setPadding(dp(8), 0, dp(4), 0); setOnClickListener { jumpToDate(LocalDate.now()) }
         }, LinearLayout.LayoutParams(dp(42), dp(38)))
         dayRail.addView(header)
-        val dates = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setPadding(0, 0, 0, dp(5)) }
+        val dates = DayRibbonLayout(this) { direction -> moveDayCarousel(direction) }.apply {
+            orientation = LinearLayout.HORIZONTAL; setPadding(0, 0, 0, dp(5)); isClickable = true
+        }
+        val plannedDates = WorkoutData.hasPlans(this, selectedDate, selectedDate.plusDays(6))
         (0..6).forEach { offset ->
             val date = selectedDate.plusDays(offset.toLong())
-            val planned = WorkoutData.hasPlans(this, date, date).isNotEmpty()
+            val planned = date in plannedDates
             val picked = date == selectedDate
             val chip = FrameLayout(this).apply {
                 background = rounded(if (picked) 0xFF245E54.toInt() else if (planned) 0xFFE7F3ED.toInt() else AppStyle.white, 15f)
@@ -168,41 +173,56 @@ class WorkoutActivity : Activity() {
         })
     }
 
-    private fun rebuildDayStream(scrollTo: LocalDate, offset: Int = 0) {
+    private fun rebuildDayStream(scrollTo: LocalDate, offset: Int = 0, focus: ScheduledWorkout? = null) {
         if (!::list.isInitialized) return
         list.removeAllViews()
-        list.addView(TextView(this).apply { text = "Entrenamientos"; textSize = 22f; setTextColor(AppStyle.ink); setTypeface(null, android.graphics.Typeface.BOLD); setPadding(dp(2), dp(8), dp(2), dp(12)) })
         val repeats = WorkoutData.repeatsWeekly(this)
         val lastPlanned = WorkoutData.lastDatedPlan(this)
-        val streamEnd = when {
-            repeats -> lastLoadedDate
-            else -> lastPlanned?.takeIf { it >= firstLoadedDate }?.let { minOf(lastLoadedDate, it) }
-        }
-        if (streamEnd != null) {
+        val neededEnd = maxOf(LocalDate.now(), scrollTo, focus?.date ?: scrollTo, lastPlanned ?: scrollTo)
+        val streamEnd = if (repeats) lastLoadedDate else minOf(lastLoadedDate, neededEnd)
+        if (!streamEnd.isBefore(firstLoadedDate)) {
             var date = firstLoadedDate
             while (!date.isAfter(streamEnd)) { addWorkoutDay(date); date = date.plusDays(1) }
         }
         val more = repeats || (lastPlanned != null && lastPlanned > lastLoadedDate)
         if (more) list.addView(MaterialButton(this).apply { text = "Seguir viendo días"; setOnClickListener { showNextDays() } },
             LinearLayout.LayoutParams(-1, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(8); bottomMargin = dp(14) })
-        else list.addView(TextView(this).apply { text = "No hay nada más planificado."; textSize = 14f; setTextColor(AppStyle.muted); gravity = Gravity.CENTER; setPadding(dp(16), dp(16), dp(16), dp(24)) })
-        list.post { scrollToDate(scrollTo, offset) }
+        else if (!repeats && lastPlanned != null && lastPlanned >= firstLoadedDate) list.addView(TextView(this).apply {
+            text = "Hasta aquí llega tu planificación."; textSize = 13f; setTextColor(AppStyle.muted); gravity = Gravity.CENTER; setPadding(dp(16), dp(10), dp(16), dp(24))
+        })
+        list.post { if (focus != null) scrollToWorkout(focus) else scrollToDate(scrollTo, offset) }
     }
 
     private fun addWorkoutDay(date: LocalDate) {
-        val dayCard = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(16), dp(16), dp(16), dp(14)); background = rounded(AppStyle.white, 22f); tag = date }
+        val daySection = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; tag = date }
         val fullDate = date.format(DateTimeFormatter.ofPattern("EEEE d 'de' MMMM", java.util.Locale("es", "ES"))).replaceFirstChar { it.uppercase() }
-        dayCard.addView(TextView(this).apply { text = fullDate; textSize = 13f; setTextColor(0xFF66716A.toInt()); setTypeface(null, android.graphics.Typeface.BOLD) })
+        daySection.addView(TextView(this).apply {
+            text = fullDate; textSize = 16f; setTextColor(AppStyle.ink); setTypeface(null, android.graphics.Typeface.BOLD)
+            setPadding(dp(2), dp(12), dp(2), dp(10))
+        })
         val sessions = WorkoutData.day(this, date).sortedBy { it.time.ifBlank { "00:00" } }
-        if (sessions.isEmpty()) dayCard.setPadding(dp(16), dp(12), dp(16), dp(12))
-        else sessions.forEach { workout -> dayCard.addView(workoutCard(workout, date), LinearLayout.LayoutParams(-1, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(9) }) }
-        list.addView(dayCard, LinearLayout.LayoutParams(-1, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(14) })
+        if (sessions.isEmpty()) daySection.addView(emptyDayCard(if (date == LocalDate.now()) "Hoy queda sin sesión prevista." else "No hay entrenamientos previstos para este día."))
+        else sessions.forEach { workout -> daySection.addView(workoutCard(workout, date), LinearLayout.LayoutParams(-1, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(9) }) }
+        list.addView(daySection, LinearLayout.LayoutParams(-1, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(14) })
     }
 
     private fun updateSelectedFromScroll(y: Int) {
         val visible = (0 until list.childCount).map { list.getChildAt(it) }.firstOrNull { child -> child.tag is LocalDate && child.bottom > y + dp(8) } ?: return
         val date = visible.tag as LocalDate
         if (date != selectedDate) { selectedDate = date; windowStart = date; renderDayRail() }
+        if (y <= dp(24)) prependPreviousDays()
+    }
+
+    private fun prependPreviousDays() {
+        if (loadingPreviousDays) return
+        val oldestPlan = WorkoutData.earliestPlanDate(this) ?: return
+        if (firstLoadedDate <= oldestPlan) return
+        val anchor = (list.getChildAt(0)?.tag as? LocalDate) ?: firstLoadedDate
+        val screenOffset = list.getChildAt(0)?.top?.minus(timelineScroll.scrollY) ?: 0
+        firstLoadedDate = maxOf(oldestPlan, firstLoadedDate.minusDays(7))
+        loadingPreviousDays = true
+        rebuildDayStream(anchor, offset = screenOffset)
+        list.post { loadingPreviousDays = false }
     }
 
     private fun scrollToDate(date: LocalDate, offset: Int = 0) {
@@ -210,24 +230,28 @@ class WorkoutActivity : Activity() {
         timelineScroll.smoothScrollTo(0, (child.top - offset).coerceAtLeast(0))
     }
 
+    private fun scrollToWorkout(item: ScheduledWorkout) {
+        val card = list.findViewWithTag<View>(item) ?: run { scrollToDate(item.date); return }
+        val position = android.graphics.Rect(0, 0, card.width, card.height)
+        list.offsetDescendantRectToMyCoords(card, position)
+        timelineScroll.smoothScrollTo(0, position.top)
+    }
+
     private fun jumpToDate(date: LocalDate) {
         selectedDate = date
-        if (date < firstLoadedDate) { firstLoadedDate = date; lastLoadedDate = maxOf(lastLoadedDate, date.plusDays(6)); rebuildDayStream(date) }
+        if (date < firstLoadedDate) { firstLoadedDate = date.minusDays(6); rebuildDayStream(date) }
         else if (date > lastLoadedDate) { lastLoadedDate = date.plusDays(6); rebuildDayStream(date) }
+        else if ((0 until list.childCount).none { list.getChildAt(it).tag == date }) rebuildDayStream(date)
         else scrollToDate(date)
         renderDayRail()
     }
 
     private fun showPreviousDays() {
-        firstLoadedDate = firstLoadedDate.minusDays(7)
-        selectedDate = firstLoadedDate
-        windowStart = selectedDate
-        rebuildDayStream(selectedDate)
-        renderDayRail()
+        moveDayCarousel(-1)
     }
 
     private fun showNextDays(navigate: Boolean = false) {
-        val target = if (navigate) selectedDate.plusDays(7) else lastLoadedDate.plusDays(1)
+        val target = if (navigate) selectedDate.plusDays(1) else lastLoadedDate.plusDays(1)
         val repeats = WorkoutData.repeatsWeekly(this)
         val lastPlanned = WorkoutData.lastDatedPlan(this)
         if (navigate && !repeats && lastPlanned != null && target > lastPlanned) { firstLoadedDate = target; lastLoadedDate = target.plusDays(6) }
@@ -238,11 +262,32 @@ class WorkoutActivity : Activity() {
         renderDayRail()
     }
 
+    private fun moveDayCarousel(direction: Int) {
+        val target = selectedDate.plusDays(direction.toLong())
+        selectedDate = target; windowStart = target
+        var rebuild = false
+        if (target < firstLoadedDate) { firstLoadedDate = target.minusDays(6); rebuild = true }
+        if (target > lastLoadedDate) { lastLoadedDate = target.plusDays(6); rebuild = true }
+        if (rebuild || (0 until list.childCount).none { list.getChildAt(it).tag == target }) rebuildDayStream(target)
+        else timelineScroll.post { scrollToDate(target) }
+        renderDayRail()
+    }
+
+    private fun emptyDayCard(message: String): MaterialCardView = MaterialCardView(this).apply {
+        radius = dp(16).toFloat(); cardElevation = 0f; setCardBackgroundColor(0xFFF3EEE8.toInt())
+        val row = LinearLayout(this@WorkoutActivity).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(dp(14), dp(13), dp(14), dp(13)) }
+        row.addView(TextView(this@WorkoutActivity).apply { text = "○"; textSize = 18f; setTextColor(0xFF819087.toInt()) }, LinearLayout.LayoutParams(dp(28), -2))
+        row.addView(TextView(this@WorkoutActivity).apply { text = message; textSize = 14f; setTextColor(AppStyle.muted) })
+        addView(row)
+    }
+
     private fun workoutCard(workout: Workout, date: LocalDate): MaterialCardView {
         val card = MaterialCardView(this).apply {
             radius = dp(18).toFloat(); cardElevation = 0f; setCardBackgroundColor(0xFFE7F3ED.toInt()); isClickable = true; isFocusable = true
-            contentDescription = "${workout.category}, ${WorkoutPresentation.displayTitle(workout)}. Toca para editar"
-            setOnClickListener { editWorkout(date, workout) }
+            tag = ScheduledWorkout(workout, date)
+            if (ScheduledWorkout(workout, date) == focusedWorkout) { strokeWidth = dp(2); setStrokeColor(0xFF80A797.toInt()) }
+            contentDescription = "${workout.category}, ${WorkoutPresentation.displayTitle(workout)}. Toca para ver detalles"
+            setOnClickListener { showWorkout(workout, date) }
         }
         val body = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(14), dp(12), dp(14), dp(13)) }
         val meta = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
@@ -262,11 +307,19 @@ class WorkoutActivity : Activity() {
         body.addView(TextView(this).apply {
             text = WorkoutPresentation.exercisePreview(workout); textSize = 14f; setTextColor(AppStyle.muted); maxLines = 3; ellipsize = android.text.TextUtils.TruncateAt.END
         })
-        body.addView(TextView(this).apply {
+        val actions = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(0, dp(8), 0, 0) }
+        actions.addView(TextView(this).apply {
+            val completion = PlanCompletion.workout(this@WorkoutActivity, ScheduledWorkout(workout, date))
+            text = when (completion) { PlanCompletion.DONE -> "✓ Cumplido · Detalles →"; PlanCompletion.SKIPPED -> "– No realizado · Detalles →"; else -> "◷ Pendiente · Detalles →" }
+            textSize = 13f; setTextColor(AppStyle.muted); contentDescription = "Estado: $text. Toca para ver detalles y actualizarlo"
+            setOnClickListener { showWorkout(workout, date) }
+        }, LinearLayout.LayoutParams(0, -2, 1f))
+        actions.addView(TextView(this).apply {
             text = "✎  Editar"; textSize = 13f; setTextColor(0xFF245E54.toInt()); setTypeface(null, android.graphics.Typeface.BOLD)
-            gravity = Gravity.END; setPadding(dp(8), dp(9), 0, 0); contentDescription = "Editar ${WorkoutPresentation.displayTitle(workout)}"
+            gravity = Gravity.END; contentDescription = "Editar ${WorkoutPresentation.displayTitle(workout)}"
             setOnClickListener { editWorkout(date, workout) }
         })
+        body.addView(actions)
         card.addView(body)
         return card
     }
@@ -296,6 +349,7 @@ class WorkoutActivity : Activity() {
 
     private fun showSettings(anchor: android.view.View) {
         RitmoActionSheet.show(this, "Ritmo", "Planifica tu día a día", listOf(
+            RitmoSheetChoice("◔", "Progreso", "Ver cómo va tu planificación") { startActivity(Intent(this, DashboardActivity::class.java)) },
             RitmoSheetChoice("▦", "Calendario", "Consultar sesiones anteriores") { openCalendar() },
             RitmoSheetChoice("☀", "Menú", "Volver a tus comidas") { finish() },
             RitmoSheetChoice("⚙", "Ajustes", "Personalizar preferencias") { startActivity(Intent(this, SettingsActivity::class.java)) }
@@ -346,25 +400,34 @@ class WorkoutActivity : Activity() {
     }
 
     private fun showWorkout(workout: Workout, date: LocalDate) {
-        val message = buildString {
-            append("${date.format(DateTimeFormatter.ofPattern("EEEE d 'de' MMMM yyyy", java.util.Locale("es", "ES"))).replaceFirstChar { it.uppercase()}} · ${workout.category}")
-            if (workout.time.isNotBlank()) append(" · ${workout.time}")
-            append("\n\n${workout.exercises.ifBlank { "Aún no has añadido ejercicios." }}")
-            if (workout.duration.isNotBlank()) append("\n\nDuración\n${workout.duration}")
-            if (workout.intensity.isNotBlank()) append("\n\nIntensidad\n${workout.intensity}")
-            if (workout.warmUp.isNotBlank()) append("\n\nCalentamiento\n${workout.warmUp}")
-            if (workout.coolDown.isNotBlank()) append("\n\nVuelta a la calma\n${workout.coolDown}")
-            if (workout.notes.isNotBlank()) append("\n\nObjetivo y notas\n${workout.notes}")
-        }
-        AlertDialog.Builder(this).setTitle(WorkoutPresentation.displayTitle(workout)).setMessage(message)
-            .setPositiveButton("Cerrar", null)
-            .setNeutralButton("Editar") { _, _ -> editWorkout(date, workout) }
-            .setNegativeButton("Eliminar") { _, _ ->
+        val fullDate = date.format(DateTimeFormatter.ofPattern("EEEE d 'de' MMMM yyyy", java.util.Locale("es", "ES"))).replaceFirstChar { it.uppercase() }
+        val subtitle = listOf(fullDate, workout.category, workout.time).filter(String::isNotBlank).joinToString(" · ")
+        val items = listOf(
+            RitmoDetailItem("Ejercicios", workout.exercises.ifBlank { "Aún no has añadido ejercicios." }),
+            RitmoDetailItem("Duración", workout.duration),
+            RitmoDetailItem("Intensidad", workout.intensity),
+            RitmoDetailItem("Calentamiento", workout.warmUp),
+            RitmoDetailItem("Vuelta a la calma", workout.coolDown),
+            RitmoDetailItem("Objetivo y notas", workout.notes)
+        )
+        RitmoDetailsSheet.show(this, WorkoutPresentation.displayTitle(workout), subtitle, items,
+            onEdit = { editWorkout(date, workout) },
+            onDelete = {
+                AlertDialog.Builder(this).setTitle("Eliminar sesión")
+                    .setMessage("¿Quieres eliminar ${WorkoutPresentation.displayTitle(workout)} de este día?")
+                    .setNegativeButton("Cancelar", null)
+                    .setPositiveButton("Eliminar") { _, _ ->
                 val items = WorkoutData.day(this, date).toMutableList()
                 val index = items.indexOf(workout)
                 if (index >= 0) items.removeAt(index)
                 WorkoutData.saveDay(this, date, items); render()
-            }.show()
+                    }.show()
+            },
+            completionStatus = PlanCompletion.workout(this, ScheduledWorkout(workout, date)),
+            onCompletionChange = { status ->
+                PlanCompletion.setWorkout(this, ScheduledWorkout(workout, date), status)
+                render()
+            })
     }
 
     private fun field(hint: String, initial: String = "") = EditText(this).apply { this.hint = hint; setText(initial); textSize = 15f }

@@ -81,6 +81,21 @@ object PlanData {
     fun hasPlans(context: Context, from: LocalDate, through: LocalDate): Set<LocalDate> =
         history(context).asSequence().map { it.date }.filter { it >= from && it <= through }.toSet()
 
+    /** Shared focus rule for the home screen and widget: current for one hour, otherwise next future meal. */
+    fun mealTimeFocus(items: List<ScheduledMeal>, now: java.time.ZonedDateTime = java.time.ZonedDateTime.now()): MealTimeFocus {
+        fun time(item: ScheduledMeal) = runCatching { java.time.LocalTime.parse(item.meal.time) }.getOrNull()
+        val current = items.asSequence().filter { it.date == now.toLocalDate() }.filter { item ->
+            val mealTime = time(item) ?: return@filter false
+            val start = item.date.atTime(mealTime).atZone(now.zone)
+            !now.isBefore(start) && now.isBefore(start.plusMinutes(60))
+        }.maxByOrNull { it.meal.time }
+        val next = items.asSequence().filter { item ->
+            val mealTime = time(item) ?: return@filter false
+            item.date.isAfter(now.toLocalDate()) || (item.date == now.toLocalDate() && mealTime.isAfter(now.toLocalTime()))
+        }.minWithOrNull(compareBy<ScheduledMeal> { it.date }.thenBy { it.meal.time })
+        return MealTimeFocus(current, next)
+    }
+
     fun nextIndex(items: List<ScheduledMeal>, now: java.time.ZonedDateTime = java.time.ZonedDateTime.now()): Int =
         items.indexOfFirst { item ->
             val time = runCatching { java.time.LocalTime.parse(item.meal.time) }.getOrNull() ?: return@indexOfFirst false
@@ -125,7 +140,7 @@ object PlanData {
             put(JSONObject().put("day", meal.day).put("time", meal.time).put("name", meal.name)
                 .put("ingredients", meal.ingredients).put("calories", meal.calories)
                 .put("slot", meal.slot.ifBlank { MealMoments.infer(meal.name, meal.time) })
-                .put("time_explicit", meal.timeExplicit).put("link", meal.link))
+                .put("time_explicit", meal.timeExplicit).put("link", meal.link).put("description", meal.description))
         }
     }
 
@@ -136,7 +151,7 @@ object PlanData {
             val name = item.optString("name")
             val time = item.optString("time", "14:00")
             Meal(item.optInt("day", 1), time, name, item.optString("ingredients"), item.optString("calories"),
-                item.optString("slot").ifBlank { MealMoments.infer(name, time) }, item.optBoolean("time_explicit", true), item.optString("link"))
+                item.optString("slot").ifBlank { MealMoments.infer(name, time) }, item.optBoolean("time_explicit", true), item.optString("link"), item.optString("description"))
         }
     }
 }

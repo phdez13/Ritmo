@@ -1,0 +1,19 @@
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/workout_widget_root" android:layout_width="match_parent" android:layout_height="match_parent"
+    android:orientation="vertical" android:padding="4dp" android:background="@drawable/widget_workout_surface">
+    <LinearLayout android:layout_width="match_parent" android:layout_height="20dp" android:gravity="center_vertical" android:orientation="horizontal">
+        <ImageView android:layout_width="0dp" android:layout_height="16dp" android:layout_weight="1" android:src="@drawable/ic_ritmo_foreground" android:contentDescription="Ritmo" android:scaleType="fitStart" />
+        <ImageButton android:id="@+id/widget_home" android:layout_width="24dp" android:layout_height="20dp" android:src="@drawable/ic_home_24" android:contentDescription="Abrir Ritmo"
+            android:background="@drawable/widget_home_background" android:tint="#245E54" android:padding="3dp" />
+    </LinearLayout>
+    <FrameLayout android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1">
+        <ListView android:id="@+id/workout_widget_list" android:layout_width="match_parent" android:layout_height="match_parent"
+            android:divider="#00000000" android:dividerHeight="4dp" android:cacheColorHint="#00000000"
+            android:clipToPadding="false" android:paddingBottom="29dp" android:scrollbars="none" />
+        <TextView android:id="@+id/workout_widget_empty" android:layout_width="match_parent" android:layout_height="match_parent"
+            android:gravity="center" android:text="Sin sesiones" android:textColor="#526E69" android:textSize="11sp" android:padding="5dp" android:visibility="gone" />
+        <ImageButton android:id="@+id/workout_widget_add" android:layout_width="28dp" android:layout_height="28dp" android:layout_gravity="bottom|end"
+            android:layout_marginEnd="2dp" android:layout_marginBottom="2dp" android:src="@drawable/ic_add_24"
+            android:contentDescription="Añadir entrenamiento" android:background="@drawable/widget_fab_background" android:tint="#FFFFFFFF" android:padding="6dp" android:elevation="4dp" />
+    </FrameLayout>
+</LinearLayout>
