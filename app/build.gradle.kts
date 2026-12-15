@@ -20,8 +20,8 @@ android {
         applicationId = "com.ritmo.app"
         minSdk = 26
         targetSdk = 36
-        versionCode = 15
-        versionName = "1.9.5"
+        versionCode = 17
+        versionName = "1.9.7"
     }
 }
 

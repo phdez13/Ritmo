@@ -6,7 +6,7 @@ import java.text.Normalizer
 object MarkdownImporter {
     private val dayNames = MenuData.days
     private val mealHeader = Regex("^###\\s+(?:(\\d{1,2}:\\d{2})\\s*[|｜]\\s*)?(.+)$")
-    private val calories = Regex("(?i)(?:calor[ií]as(?:_kcal)?|kcal)\\s*[:|]?\\s*(\\d{2,4})")
+    private val calories = Regex("(?i)(?:calor[ií]as(?:_kcal)?|kcal)\\s*[:|]?\\s*(?:≈|~|aprox(?:imadamente)?\\.?\\s*)?(\\d{2,4})")
 
     fun meals(text: String): List<Meal> {
         val result = mutableListOf<Meal>()
@@ -24,7 +24,11 @@ object MarkdownImporter {
             if (day == 0) throw IllegalArgumentException("Pon cada comida debajo de un encabezado de día, por ejemplo «## Lunes».")
             val storedName = name.ifBlank { headingName }
             val joined = ingredients.joinToString("\n").trim()
-            val kcal = calories.findAll(joined).lastOrNull()?.groupValues?.getOrNull(1).orEmpty()
+            val calorieMatch = calories.findAll(joined).lastOrNull()
+            val kcal = calorieMatch?.let {
+                val prefix = it.value.substringBefore(it.groupValues[1])
+                (if (prefix.contains("≈") || prefix.contains("~") || prefix.contains("aprox", true)) "≈" else "") + it.groupValues[1]
+            }.orEmpty()
             val cleanIngredients = joined.lineSequence().filterNot { calories.containsMatchIn(it) }.joinToString("\n").trim()
             val slot = MealMoments.normalizedId(headingName).ifBlank { MealMoments.infer(storedName, time) }
             result.add(Meal(day, time, storedName, cleanIngredients, kcal, slot, time.isNotBlank(), link, description.trim()))

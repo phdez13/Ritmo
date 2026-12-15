@@ -48,7 +48,26 @@ object MenuData {
     fun importedWeekStart(raw: String): LocalDate? {
         val iso = Regex("(?im)^\\s*(?:Semana del|Semana que empieza|Inicio de semana)\\s*:\\s*(\\d{4}-\\d{2}-\\d{2})\\s*$").find(raw)?.groupValues?.get(1)
             ?: Regex("(?im)^\\s*Semana del\\s*:\\s*(\\d{1,2})/(\\d{1,2})/(\\d{4})\\s*$").find(raw)?.let { "${it.groupValues[3]}-${it.groupValues[2].padStart(2, '0')}-${it.groupValues[1].padStart(2, '0')}" }
-        return runCatching { iso?.let(LocalDate::parse) }.getOrNull()
+        runCatching { iso?.let(LocalDate::parse) }.getOrNull()?.let { return it }
+
+        // Nutritionist PDFs commonly put the date range only in the title, e.g. "Menú semanal · 14-20 diciembre".
+        val monthNumbers = mapOf(
+            "enero" to 1, "febrero" to 2, "marzo" to 3, "abril" to 4, "mayo" to 5, "junio" to 6,
+            "julio" to 7, "agosto" to 8, "septiembre" to 9, "setiembre" to 9, "octubre" to 10,
+            "noviembre" to 11, "diciembre" to 12
+        )
+        val range = Regex("(?i)(?:men[uú](?:\\s+semanal)?\\s*[·:–—-]\\s*)?(\\d{1,2})\\s*[-–—aA]+\\s*\\d{1,2}\\s+(enero|febrero|marzo|abril|mayo|junio|julio|agosto|septiembre|setiembre|octubre|noviembre|diciembre)(?:\\s+(20\\d{2}))?")
+            .find(raw) ?: return null
+        val day = range.groupValues[1].toIntOrNull() ?: return null
+        val month = monthNumbers[range.groupValues[2].lowercase(java.util.Locale.ROOT)] ?: return null
+        val year = range.groupValues[3].toIntOrNull() ?: LocalDate.now().year
+        var candidate = runCatching { LocalDate.of(year, month, day) }.getOrNull() ?: return null
+        if (range.groupValues[3].isBlank()) {
+            val today = LocalDate.now()
+            if (candidate.isAfter(today.plusMonths(6))) candidate = candidate.minusYears(1)
+            else if (candidate.isBefore(today.minusMonths(6))) candidate = candidate.plusYears(1)
+        }
+        return candidate.with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY))
     }
 
     fun importedServing(raw: String): String? = Regex("(?im)^\\s*(?:Ración|Racion|Porción|Porcion)\\s*:\\s*(.+?)\\s*$")
